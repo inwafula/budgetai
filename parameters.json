@@ -1,0 +1,15 @@
+
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": { "value": "eastus" },
+    "workflowName": { "value": "receipt-agent-workflow" },
+    "budgetEmailTo": { "value": "<YOUR_EMAIL@domain.com>" },
+    "foundryAssistantId": { "value": "<YOUR_FOUNDRY_ASSISTANT_ID>" },
+    "searchServiceEndpoint": { "value": "https://<YOUR_SEARCH_SERVICE>.search.windows.net" },
+    "searchIndexName": { "value": "<YOUR_SEARCH_INDEX_NAME>" },
+    "blobDatasetName": { "value": "<YOUR_BLOB_DATASET_NAME>" },
+    "blobFolderPath": { "value": "/receipts-json" }
+  }
+}

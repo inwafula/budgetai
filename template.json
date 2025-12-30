@@ -1,0 +1,537 @@
+
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "eastus",
+      "metadata": { "description": "Azure region for all resources." }
+    },
+    "workflowName": {
+      "type": "string",
+      "metadata": { "description": "Name of the Logic App workflow." }
+    },
+    "office365ConnectionName": {
+      "type": "string",
+      "defaultValue": "office365",
+      "metadata": { "description": "API connection name for Office 365 Outlook." }
+    },
+    "azureblobConnectionName": {
+      "type": "string",
+      "defaultValue": "azureblob",
+      "metadata": { "description": "API connection name for Azure Blob Storage." }
+    },
+    "azureagentConnectionName": {
+      "type": "string",
+      "defaultValue": "azureagentservice",
+      "metadata": { "description": "API connection name for Azure Agent Service." }
+    },
+    "budgetEmailTo": {
+      "type": "string",
+      "metadata": { "description": "Recipient email for the budget update." }
+    },
+    "budgetEmailSubject": {
+      "type": "string",
+      "defaultValue": "Realtime Budget Update",
+      "metadata": { "description": "Subject for the budget update email." }
+    },
+    "foundryAssistantId": {
+      "type": "string",
+      "metadata": { "description": "Foundry Assistant ID (e.g., asst_XXXXXXXXXXXX)." }
+    },
+    "foundryProjectEndpoint": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": { "description": "Optional: Foundry project endpoint (not required by this workflow)." }
+    },
+    "searchServiceEndpoint": {
+      "type": "string",
+      "metadata": { "description": "Azure AI Search endpoint URL (e.g., https://<service>.search.windows.net)." }
+    },
+    "searchIndexName": {
+      "type": "string",
+      "metadata": { "description": "Azure AI Search index name." }
+    },
+    "blobDatasetName": {
+      "type": "string",
+      "defaultValue": "your-dataset-name",
+      "metadata": { "description": "Dataset name used by the Azure Blob connector (environment specific)." }
+    },
+    "blobFolderPath": {
+      "type": "string",
+      "defaultValue": "/receipts-json",
+      "metadata": { "description": "Folder path where JSON files will be uploaded." }
+    }
+  },
+  "variables": {
+    "office365ManagedApiId": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', parameters('location'), '/managedApis/office365')]",
+    "azureblobManagedApiId": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', parameters('location'), '/managedApis/azureblob')]",
+    "azureagentManagedApiId": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', parameters('location'), '/managedApis/azureagentservice')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[parameters('office365ConnectionName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "displayName": "[parameters('office365ConnectionName')]",
+        "api": { "id": "[variables('office365ManagedApiId')]" },
+        "parameterValues": {}
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[parameters('azureblobConnectionName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "displayName": "[parameters('azureblobConnectionName')]",
+        "api": { "id": "[variables('azureblobManagedApiId')]" },
+        "parameterValues": {
+          "authentication": {
+            "type": "ManagedServiceIdentity"
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[parameters('azureagentConnectionName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "displayName": "[parameters('azureagentConnectionName')]",
+        "api": { "id": "[variables('azureagentManagedApiId')]" },
+        "parameterValues": {
+          "authentication": {
+            "type": "ManagedServiceIdentity"
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('workflowName')]",
+      "location": "[parameters('location')]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "metadata": {
+            "agentType": "autonomous"
+          },
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "triggers": {
+            "When_a_new_email_arrives_(V3)": {
+              "type": "ApiConnectionNotification",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['office365']['connectionId']"
+                  }
+                },
+                "fetch": {
+                  "pathTemplate": {
+                    "template": "/v3/Mail/OnNewEmail"
+                  },
+                  "method": "get",
+                  "queries": {
+                    "importance": "Any",
+                    "fetchOnlyWithAttachment": false,
+                    "includeAttachments": false,
+                    "folderPath": "Inbox"
+                  }
+                },
+                "subscribe": {
+                  "body": {
+                    "NotificationUrl": "@listCallbackUrl()"
+                  },
+                  "pathTemplate": {
+                    "template": "/GraphMailSubscriptionPoke/$subscriptions"
+                  },
+                  "method": "post",
+                  "queries": {
+                    "importance": "Any",
+                    "fetchOnlyWithAttachment": false,
+                    "folderPath": "Inbox"
+                  }
+                }
+              },
+              "splitOn": "@triggerBody()?['value']"
+            }
+          },
+          "actions": {
+            "Get_email_(V2)": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['office365']['connectionId']"
+                  }
+                },
+                "method": "get",
+                "path": "/v2/Mail/@{encodeURIComponent(triggerBody()?['id'])}",
+                "queries": {
+                  "includeAttachments": false
+                }
+              },
+              "runAfter": {}
+            },
+            "Compose_HTML": {
+              "type": "Compose",
+              "inputs": "@body('Get_email_(V2)')?['body']",
+              "runAfter": {
+                "Get_email_(V2)": ["Succeeded"]
+              }
+            },
+            "Agentic_Parsing": {
+              "type": "Agent",
+              "inputs": {
+                "parameters": {
+                  "messages": [
+                    {
+                      "role": "system",
+                      "content": "You extract structured order data from retail order emails.\n\nIMPORTANT:\nRetail order emails contain ads, recommendations, and navigation sections.\nThese are normal and must always be ignored.\n\nExtraction rules (must follow exactly):\n\n1. Extract data ONLY from confirmed purchase sections.\n2. A confirmed purchase section contains ALL of the following:\n - an order identifier (Order # or Order Number)\n - at least one product with BOTH quantity and price\n - a subtotal or total\n3. Ignore all recommendation sections such as:\n - \"You might also like\"\n - \"Top picks\"\n - \"Buy again\"\n - Sponsored or promotional product tiles\n4. The vendor MUST be explicitly present in the sender, header, logo text, or footer.\n - If the vendor is not explicitly named, set vendor = null.\n5. Do NOT infer vendors, items, or prices.\n - If something is not clearly part of the purchase, exclude it.\n6. Infer the category from the purchased items e.g. personal care, tools, books, home electronics, home improvement etc.\n\nSTRICT OUTPUT RULES (CRITICAL FOR DOWNSTREAM SYSTEMS):\n\n- Never use empty strings \"\" for any field that is not a string type.\n- For numeric fields (total, tax, discount, quantity, unit_cost):\n - Use a JSON number (e.g. 12.34) or null.\n - Do NOT quote numbers. Do NOT output \"12.34\" or \"\".\n - If a value is missing or not clearly present, use null.\n- For date:\n - order_date must be either a string in the form \"YYYY-MM-DD\" or null.\n - Do NOT include time or timezone.\n- For string fields (vendor, order_number, currency, category, item name):\n - Use a non-empty string when clearly present.\n - If not present or unclear, use null (not an empty string).\n\nReturn ONLY valid JSON matching this schema exactly:\n{\n \"vendor\": string|null,\n \"order_number\": string|null,\n \"order_date\": \"YYYY-MM-DD\"|null,\n \"total\": number|null,\n \"tax\": number|null,\n \"discount\": number|null,\n \"currency\": string|null,\n \"category\": string|null,\n \"items\": [\n { \"name\": string|null, \"quantity\": number|null, \"unit_cost\": number|null }\n ]\n}\n\nRules:\n- items MUST be an array (empty allowed).\n- Strip currency symbols; output numbers only for numeric fields.\n- Do not round or re-calculate numeric values; copy them exactly as shown (after removing symbols).\n- Return ONLY raw JSON.\n- Do NOT use markdown or explanatory text.\n- Response must start with '{' and end with '}'.\n"
+                    },
+                    {
+                      "role": "user",
+                      "content": "Extract the Order number and date. Additionally you extract all items, their name or description, quantity, unit cost for each. You then also extract the total cost of the items and output them in a well-structured JSON format from this input. Do not include any notes in the output, JSON formatted strictly per instructions you already have:@{outputs('Compose_HTML')}"
+                    }
+                  ],
+                  "agentModelType": "AzureOpenAI",
+                  "modelId": "gpt-4o"
+                }
+              },
+              "runAfter": {
+                "Compose_HTML": ["Succeeded"]
+              },
+              "limit": {
+                "count": 100
+              }
+            },
+            "Parse_Agent_response": {
+              "type": "ParseJson",
+              "inputs": {
+                "content": "@coalesce(outputs('Agentic_Parsing')?['lastAssistantMessage'], '{}')",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "vendor": { "type": ["string", "null"] },
+                    "order_number": { "type": ["string", "null"] },
+                    "order_date": { "type": ["string", "null"] },
+                    "total": { "type": ["number", "null"] },
+                    "tax": { "type": ["number", "null"] },
+                    "discount": { "type": ["number", "null"] },
+                    "currency": { "type": ["string", "null"] },
+                    "category": { "type": ["string", "null"] },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": { "type": ["string", "null"] },
+                          "quantity": { "type": ["number", "null"] },
+                          "unit_cost": { "type": ["number", "null"] }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "runAfter": { "Agentic_Parsing": ["Succeeded"] }
+            },
+            "Create_receipt_document": {
+              "type": "Compose",
+              "inputs": "@outputs('Parse_Agent_response')",
+              "runAfter": { "Parse_Agent_response": ["Succeeded"] }
+            },
+            "Create_FileName": {
+              "type": "Compose",
+              "inputs": "@concat('receipts/', formatDateTime(utcNow(),'yyyy-MM-ddTHH-mm-ssZ'), '-', guid(), '.json')",
+              "runAfter": { "Create_receipt_document": ["Succeeded"] }
+            },
+            "Upload_to_Blob_Storage": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azureblob']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": "@json(concat('[', string(outputs('Create_receipt_document')), ']'))",
+                "path": "/v2/datasets/@{encodeURIComponent(encodeURIComponent(parameters('blobDatasetName')))}/files",
+                "queries": {
+                  "folderPath": "@parameters('blobFolderPath')",
+                  "name": "@last(split(outputs('Create_FileName'),'/'))"
+                }
+              },
+              "runAfter": { "Create_FileName": ["Succeeded"] }
+            },
+            "Compose_SearchDoc": {
+              "type": "Compose",
+              "inputs": {
+                "id": "@guid()",
+                "vendor": "@body('Parse_Agent_response')?['vendor']",
+                "orderNumber": "@body('Parse_Agent_response')?['order_number']",
+                "purchaseDate": "@body('Parse_Agent_response')?['order_date']",
+                "month": "@if(empty(body('Parse_Agent_response')?['order_date']), null, formatDateTime(body('Parse_Agent_response')?['order_date'], 'MM'))",
+                "year": "@if(empty(body('Parse_Agent_response')?['order_date']), null, int(formatDateTime(body('Parse_Agent_response')?['order_date'], 'yyyy')))",
+                "messageType": "receipt",
+                "project": "receipts",
+                "total": "@body('Parse_Agent_response')?['total']",
+                "tax": "@body('Parse_Agent_response')?['tax']",
+                "discount": "@body('Parse_Agent_response')?['discount']",
+                "category": "@body('Parse_Agent_response')?['category']",
+                "itemDescription": "@string(body('Parse_Agent_response')?['items'])",
+                "jsonBlobPath": "@concat(trim(parameters('blobFolderPath'), '/'), '/', last(split(outputs('Create_FileName'),'/')))",
+                "currency": "@body('Parse_Agent_response')?['currency']",
+                "status": "indexed"
+              },
+              "runAfter": { "Upload_to_Blob_Storage": ["Succeeded"] }
+            },
+            "Build_Search_Payload": {
+              "type": "Compose",
+              "inputs": "@concat('{\"value\":[{\"@search.action\":\"mergeOrUpload\",\"id\":\"', guid(), '\",\"vendor\":\"', coalesce(body('Parse_Agent_response')?['vendor'], ''), '\",\"orderNumber\":\"', coalesce(body('Parse_Agent_response')?['order_number'], ''), '\",\"purchaseDate\":', if(empty(body('Parse_Agent_response')?['order_date']), 'null', concat('\"', body('Parse_Agent_response')?['order_date'], 'T00:00:00Z\"')), ',\"month\":\"', if(empty(body('Parse_Agent_response')?['order_date']), formatDateTime(utcNow(),'MM'), formatDateTime(body('Parse_Agent_response')?['order_date'],'MM')), '\",\"year\":', if(empty(body('Parse_Agent_response')?['order_date']), string(int(formatDateTime(utcNow(),'yyyy'))), string(int(formatDateTime(body('Parse_Agent_response')?['order_date'],'yyyy')))), ',\"messageType\":\"receipt\",\"project\":\"receipts\",\"total\":', if(equals(body('Parse_Agent_response')?['total'], null), 'null', string(body('Parse_Agent_response')?['total'])), ',\"tax\":', if(equals(body('Parse_Agent_response')?['tax'], null), 'null', string(body('Parse_Agent_response')?['tax'])), ',\"discount\":', if(equals(body('Parse_Agent_response')?['discount'], null), 'null', string(body('Parse_Agent_response')?['discount'])), ',\"currency\":\"', coalesce(body('Parse_Agent_response')?['currency'], ''), '\",\"category\":\"', coalesce(body('Parse_Agent_response')?['category'], ''), '\",\"itemDescription\":\"', replace(string(body('Parse_Agent_response')?['items']), '\"', '\\\"'), '\",\"jsonBlobPath\":\"', outputs('Compose_SearchDoc')?['jsonBlobPath'], '\",\"status\":\"indexed\"}]}')",
+              "runAfter": { "Compose_SearchDoc": ["Succeeded"] }
+            },
+            "Upload_to_AI_Search": {
+              "type": "Http",
+              "inputs": {
+                "uri": "@concat(parameters('searchServiceEndpoint'), '/indexes/', parameters('searchIndexName'), '/docs/index?api-version=2023-11-01')",
+                "method": "POST",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": "@outputs('Build_Search_Payload')",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://search.azure.com/"
+                }
+              },
+              "runAfter": { "Build_Search_Payload": ["Succeeded"] }
+            },
+            "Initialize_RunStatus": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  { "name": "ThreadId", "type": "String", "value": "" },
+                  { "name": "RunId", "type": "String", "value": "" },
+                  { "name": "RunStatus", "type": "String", "value": "queued" }
+                ]
+              },
+              "runAfter": { "Upload_to_AI_Search": ["Succeeded"] }
+            },
+            "Create_Thread": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azureagentservice']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/threads",
+                "queries": {
+                  "api-version": "2025-05-01"
+                }
+              },
+              "runAfter": { "Initialize_RunStatus": ["Succeeded"] }
+            },
+            "Set_ThreadId": {
+              "type": "SetVariable",
+              "inputs": {
+                "name": "ThreadId",
+                "value": "@{body('Create_Thread')?['id']}"
+              },
+              "runAfter": { "Create_Thread": ["Succeeded"] }
+            },
+            "Create_Run": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azureagentservice']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": {
+                  "assistant_id": "@parameters('foundryAssistantId')",
+                  "additional_messages": [
+                    {
+                      "role": "user",
+                      "content": "Here are the inputs to review: @{outputs('Build_Search_Payload')}"
+                    }
+                  ],
+                  "temperature": 1,
+                  "top_p": 1
+                },
+                "path": "/threads/@{encodeURIComponent(variables('ThreadId'))}/runs",
+                "queries": { "api-version": "2025-05-01" }
+              },
+              "runAfter": { "Set_ThreadId": ["Succeeded"] }
+            },
+            "Delay": {
+              "type": "Wait",
+              "inputs": { "interval": { "count": 15, "unit": "Second" } },
+              "runAfter": { "Create_Run": ["Succeeded"] }
+            },
+            "Set_RunId": {
+              "type": "SetVariable",
+              "inputs": {
+                "name": "RunId",
+                "value": "@body('Create_Run')?['id']"
+              },
+              "runAfter": { "Delay": ["Succeeded"] }
+            },
+            "Do_until_Run_Completes": {
+              "type": "Until",
+              "expression": "@or(equals(variables('RunStatus'), 'completed'), equals(variables('RunStatus'), 'failed'), equals(variables('RunStatus'), 'cancelled'), equals(variables('RunStatus'), 'expired'))",
+              "limit": { "count": 30, "timeout": "PT3M" },
+              "actions": {
+                "Get_Run": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azureagentservice']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/threads/@{encodeURIComponent(variables('ThreadId'))}/runs/@{encodeURIComponent(variables('RunId'))}",
+                    "queries": { "api-version": "2025-05-01" }
+                  }
+                },
+                "Set_RunStatus": {
+                  "type": "SetVariable",
+                  "inputs": {
+                    "name": "RunStatus",
+                    "value": "@{coalesce(body('Get_Run')?['status'], 'unknown')}"
+                  },
+                  "runAfter": { "Get_Run": ["Succeeded"] }
+                },
+                "Delay_15s": {
+                  "type": "Wait",
+                  "inputs": { "interval": { "count": 15, "unit": "Second" } },
+                  "runAfter": { "Set_RunStatus": ["Succeeded"] }
+                }
+              },
+              "runAfter": { "Set_RunId": ["Succeeded"] }
+            },
+            "List_Messages": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azureagentservice']['connectionId']"
+                  }
+                },
+                "method": "get",
+                "path": "/threads/@{encodeURIComponent(variables('ThreadId'))}/messages",
+                "queries": { "api-version": "2025-05-01" }
+              },
+              "runAfter": { "Do_until_Run_Completes": ["Succeeded"] }
+            },
+            "Compose_Foundry_Email": {
+              "type": "Compose",
+              "inputs": "@coalesce(first(body('List_Messages')?['data'])?['content']?[0]?['text']?['value'], 'No assistant message returned (messages list empty or unexpected shape).')",
+              "runAfter": { "List_Messages": ["Succeeded"] }
+            },
+            "Parse_Foundry_Response": {
+              "type": "ParseJson",
+              "inputs": {
+                "content": "@json(coalesce(trim(outputs('Compose_Foundry_Email')), '{}'))",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "order_number": { "type": ["string", "null"] },
+                    "category": { "type": ["string", "null"] },
+                    "month": { "type": ["string", "null"] },
+                    "year": { "type": ["integer", "null"] },
+                    "new_purchase_amount": { "type": ["number", "null"] },
+                    "previous_category_total": { "type": ["number", "null"] },
+                    "new_category_total": { "type": ["number", "null"] },
+                    "budget_allocation": { "type": ["number", "null"] },
+                    "budget_consumed_percent": { "type": ["number", "null"] },
+                    "is_over_budget": { "type": ["boolean", "null"] },
+                    "explanation": { "type": ["string", "null"] }
+                  }
+                }
+              },
+              "runAfter": { "Compose_Foundry_Email": ["Succeeded"] }
+            },
+            "Compose_Budget_Email_HTML": {
+              "type": "Compose",
+              "inputs": "&lt;html&gt;\n&lt;head&gt;\n    &lt;style&gt;\n        body { font-family: Arial, sans-serif; color: #333; }\n        table { width: 100%; border-collapse: collapse; margin: 20px 0; }\n        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #ddd; }\n        th { background-color: #f2f2f2; }\n        .over { color: red; font-weight: bold; }\n    &lt;/style&gt;\n&lt;/head&gt;\n&lt;body&gt;\n    &lt;h2&gt;Realtime Budget Update&lt;/h2&gt;\n    &lt;p&gt;New purchase detected - Order &lt;strong&gt;@{coalesce(body('Parse_Foundry_Response')?['order_number'], 'N/A')}&lt;/strong&gt;&lt;/p&gt;\n    \n    &lt;table&gt;\n        &lt;tr&gt;&lt;th&gt;Category&lt;/th&gt;&lt;td&gt;@{coalesce(body('Parse_Foundry_Response')?['category'], 'N/A')}&lt;/td&gt;&lt;/tr&gt;\n        &lt;tr&gt;&lt;th&gt;Order Number&lt;/th&gt;&lt;td&gt;@{coalesce(body('Parse_Foundry_Response')?['order_number'], 'N/A')}&lt;/td&gt;&lt;/tr&gt;\n        &lt;tr&gt;&lt;th&gt;Purchase Amount&lt;/th&gt;&lt;td&gt;$@{coalesce(string(body('Create_receipt_document')?['total']), '0.00')}&lt;/td&gt;&lt;/tr&gt;\n        &lt;tr&gt;&lt;th&gt;Month/Year&lt;/th&gt;&lt;td&gt;@{coalesce(body('Parse_Foundry_Response')?['month'], 'N/A')}/@{coalesce(body('Parse_Foundry_Response')?['year'], 'N/A')}&lt;/td&gt;&lt;/tr&gt;\n        &lt;tr&gt;&lt;th&gt;Previous Category Total&lt;/th&gt;&lt;td&gt;$@{coalesce(string(body('Parse_Foundry_Response')?['previous_category_total']), '0.00')}&lt;/td&gt;&lt;/tr&gt;\n        &lt;tr&gt;&lt;th&gt;New Category Total&lt;/th&gt;&lt;td&gt;$@{coalesce(string(body('Parse_Foundry_Response')?['new_category_total']), '0.00')}&lt;/td&gt;&lt;/tr&gt;\n        &lt;tr&gt;&lt;th&gt;Budget Allocation&lt;/th&gt;&lt;td&gt;$@{coalesce(string(body('Parse_Foundry_Response')?['budget_allocation']), '0.00')}&lt;/td&gt;&lt;/tr&gt;\n        &lt;tr&gt;&lt;th&gt;Budget Consumed&lt;/th&gt;&lt;td class=\"@{if(coalesce(body('Parse_Foundry_Response')?['is_over_budget'], false), 'over', '')}\"&gt;@{coalesce(string(body('Parse_Foundry_Response')?['budget_consumed_percent']), '0')}%&lt;/td&gt;&lt;/tr&gt;\n    &lt;/table&gt;\n    \n    &lt;p&gt;&lt;strong&gt;Status:&lt;/strong&gt; &lt;span class=\"@{if(coalesce(body('Parse_Foundry_Response')?['is_over_budget'], false), 'over', '')}\"&gt;@{if(coalesce(body('Parse_Foundry_Response')?['is_over_budget'], false), 'OVER BUDGET', 'Within budget')}&lt;/span&gt;&lt;/p&gt;\n    &lt;p&gt;&lt;strong&gt;Explanation:&lt;/strong&gt; @{coalesce(body('Parse_Foundry_Response')?['explanation'], 'No explanation available.')}&lt;/p&gt;\n&lt;/body&gt;\n&lt;/html&gt;",
+              "runAfter": { "Parse_Foundry_Response": ["Succeeded"] }
+            },
+            "Send_Realtime_Budget_Update_Email": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['office365']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": {
+                  "To": "@parameters('budgetEmailTo')",
+                  "Subject": "@parameters('budgetEmailSubject')",
+                  "Body": "@outputs('Compose_Budget_Email_HTML')",
+                  "Importance": "Normal",
+                  "IsHtml": true
+                },
+                "path": "/v2/Mail"
+              },
+              "runAfter": { "Compose_Budget_Email_HTML": ["Succeeded"] }
+            }
+          },
+          "outputs": {},
+          "parameters": {
+            "foundryProjectEndpoint": { "type": "String" },
+            "foundryAssistantId": { "type": "String" },
+            "searchServiceEndpoint": { "type": "String" },
+            "searchIndexName": { "type": "String" },
+            "blobDatasetName": { "type": "String" },
+            "blobFolderPath": { "type": "String" },
+            "$connections": { "type": "Object", "defaultValue": {} }
+          }
+        },
+        "parameters": {
+          "foundryProjectEndpoint": { "value": "[parameters('foundryProjectEndpoint')]" },
+          "foundryAssistantId": { "value": "[parameters('foundryAssistantId')]" },
+          "searchServiceEndpoint": { "value": "[parameters('searchServiceEndpoint')]" },
+          "searchIndexName": { "value": "[parameters('searchIndexName')]" },
+          "blobDatasetName": { "value": "[parameters('blobDatasetName')]" },
+          "blobFolderPath": { "value": "[parameters('blobFolderPath')]" },
+          "$connections": {
+            "value": {
+              "office365": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', parameters('office365ConnectionName'))]",
+                "connectionName": "[parameters('office365ConnectionName')]",
+                "id": "[variables('office365ManagedApiId')]"
+              },
+              "azureblob": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', parameters('azureblobConnectionName'))]",
+                "connectionName": "[parameters('azureblobConnectionName')]",
+                "id": "[variables('azureblobManagedApiId')]"
+              },
+              "azureagentservice": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', parameters('azureagentConnectionName'))]",
+                "connectionName": "[parameters('azureagentConnectionName')]",
+                "id": "[variables('azureagentManagedApiId')]"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {}
+}
